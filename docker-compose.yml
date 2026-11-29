@@ -1,0 +1,17 @@
+version: '3.8'
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ctx_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ctx_admin
+      POSTGRES_PASSWORD: ctx_password_2026
+      POSTGRES_DB: ctx_apartment_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - ctx_pgdata:/var/lib/postgresql/data
+
+volumes:
+  ctx_pgdata:
