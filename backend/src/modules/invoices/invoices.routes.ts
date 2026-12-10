@@ -86,7 +86,127 @@ router.post('/generate', authorize(['ADMIN', 'MANAGER']), async (req, res) => {
   res.json({ success: true, message: `Đã tạo ${createdInvoices.length} hóa đơn kỳ ${period}`, data: createdInvoices });
 });
 
-// 3. Xác nhận thanh toán hóa đơn (Chuyển trạng thái sang PAID)
+// 3. Nhập chỉ số & tiền điện nước hàng loạt từ file Excel
+router.post('/import-utilities', authorize(['ADMIN', 'MANAGER']), async (req, res) => {
+  try {
+    const { items } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Danh sách dữ liệu Excel trống' });
+    }
+
+    // Tự động tạo 2 loại phí Điện & Nước nếu chưa có trong bảng fee_types
+    const electricFee = await prisma.feeType.upsert({
+      where: { code: 'ELECTRIC' },
+      update: {},
+      create: { code: 'ELECTRIC', name: 'Tiền điện sinh hoạt', defaultPrice: 3000 },
+    });
+
+    const waterFee = await prisma.feeType.upsert({
+      where: { code: 'WATER' },
+      update: {},
+      create: { code: 'WATER', name: 'Tiền nước sinh hoạt', defaultPrice: 15000 },
+    });
+
+    let successCount = 0;
+    const errors: string[] = [];
+
+    for (const row of items) {
+      const aptCode = String(row.apartmentCode || '').trim().toUpperCase();
+      const period = String(row.period || '').trim();
+      const elecQty = Number(row.electricQty || 0);
+      const elecPrice = Number(row.electricPrice || 3000);
+      const waterQty = Number(row.waterQty || 0);
+      const waterPrice = Number(row.waterPrice || 15000);
+
+      if (!aptCode || !period) continue;
+
+      const apartment = await prisma.apartment.findUnique({ where: { code: aptCode } });
+      if (!apartment) {
+        errors.push(`Không tìm thấy căn hộ ${aptCode}`);
+        continue;
+      }
+
+      // Tìm hóa đơn kỳ này của căn hộ, nếu chưa có thì tự khởi tạo
+      let invoice = await prisma.invoice.findUnique({
+        where: { apartmentId_period: { apartmentId: apartment.id, period } },
+      });
+
+      if (!invoice) {
+        const cleanPeriod = period.replace('-', '');
+        invoice = await prisma.invoice.create({
+          data: {
+            code: `INV-${cleanPeriod}-${aptCode}`,
+            apartmentId: apartment.id,
+            period,
+            dueDate: new Date(Date.now() + 15 * 24 * 60 * 60 * 1000),
+            totalAmount: 0,
+            status: 'ISSUED',
+          },
+        });
+      }
+
+      // Xóa khoản điện/nước cũ (nếu có) để chống cộng trùng nếu BQL import lại file
+      await prisma.invoiceItem.deleteMany({
+        where: {
+          invoiceId: invoice.id,
+          feeTypeId: { in: [electricFee.id, waterFee.id] },
+        },
+      });
+
+      const newItems = [];
+      if (elecQty > 0) {
+        newItems.push({
+          invoiceId: invoice.id,
+          feeTypeId: electricFee.id,
+          description: `Tiền điện kỳ ${period} (${elecQty} kWh)`,
+          quantity: new Prisma.Decimal(elecQty),
+          unitPrice: new Prisma.Decimal(elecPrice),
+          amount: new Prisma.Decimal(elecQty * elecPrice),
+        });
+      }
+      if (waterQty > 0) {
+        newItems.push({
+          invoiceId: invoice.id,
+          feeTypeId: waterFee.id,
+          description: `Tiền nước kỳ ${period} (${waterQty} m³)`,
+          quantity: new Prisma.Decimal(waterQty),
+          unitPrice: new Prisma.Decimal(waterPrice),
+          amount: new Prisma.Decimal(waterQty * waterPrice),
+        });
+      }
+
+      if (newItems.length > 0) {
+        await prisma.invoiceItem.createMany({ data: newItems });
+      }
+
+      // Tính lại tổng tiền hóa đơn từ toàn bộ các khoản thu hiện có
+      const allItems = await prisma.invoiceItem.findMany({ where: { invoiceId: invoice.id } });
+      const newTotal = allItems.reduce(
+        (sum, it) => sum.plus(new Prisma.Decimal(it.amount.toString())),
+        new Prisma.Decimal(0)
+      );
+
+      await prisma.invoice.update({
+        where: { id: invoice.id },
+        data: { totalAmount: newTotal },
+      });
+
+      successCount++;
+    }
+
+    res.json({
+      success: true,
+      message:
+        `Đã cập nhật tiền điện, nước cho ${successCount} căn hộ!` +
+        (errors.length ? ` (Bỏ qua: ${errors.join(', ')})` : ''),
+    });
+  } catch (error) {
+    console.error('Lỗi import điện nước:', error);
+    res.status(500).json({ success: false, message: 'Lỗi xử lý dữ liệu Excel điện nước' });
+  }
+});
+
+// 4. Xác nhận thanh toán hóa đơn (Chuyển trạng thái sang PAID)
 router.patch('/:id/pay', authorize(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
