@@ -2,12 +2,33 @@ import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
+import nodemailer from 'nodemailer';
 import { authenticate } from '../../middlewares/auth';
 
 const router = Router();
 const prisma = new PrismaClient();
 
 const VALID_ROLES = ['ADMIN', 'MANAGER', 'STAFF', 'RESIDENT'] as const;
+
+// Lưu tạm mã OTP khôi phục mật khẩu theo email (hạn 10 phút)
+const otpStore = new Map<string, { code: string; expiresAt: number }>();
+
+const createMailTransporter = () => {
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    return null;
+  }
+
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: Number(process.env.SMTP_PORT || 587),
+    secure: false,
+    auth: {
+      user: process.env.SMTP_USER,
+      pass: process.env.SMTP_PASS,
+    },
+  });
+};
 
 // Middleware kiểm tra riêng quyền ADMIN
 const requireAdmin = (req: any, res: any, next: any) => {
@@ -54,6 +75,112 @@ router.post('/login', async (req, res) => {
   } catch (error) {
     console.error('Lỗi đăng nhập:', error);
     return res.status(500).json({ success: false, message: 'Lỗi máy chủ khi đăng nhập' });
+  }
+});
+
+// Gửi mã xác nhận 6 số về Gmail khi bấm Quên mật khẩu
+router.post('/forgot-password', async (req, res) => {
+  try {
+    const normalizedEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!normalizedEmail) {
+      return res.status(400).json({ success: false, message: 'Vui lòng nhập địa chỉ Gmail' });
+    }
+
+    const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản với email này' });
+    }
+
+    const otp = crypto.randomInt(100000, 999999).toString();
+    otpStore.set(normalizedEmail, {
+      code: otp,
+      expiresAt: Date.now() + 10 * 60 * 1000, // Hết hạn sau 10 phút
+    });
+
+    const transporter = createMailTransporter();
+    if (!transporter) {
+      return res.status(500).json({
+        success: false,
+        message: 'Hệ thống chưa cấu hình SMTP_USER / SMTP_PASS để gửi email',
+      });
+    }
+
+    await transporter.sendMail({
+      from: `"CTX Complex" <${process.env.SMTP_USER}>`,
+      to: normalizedEmail,
+      subject: 'Mã xác nhận khôi phục mật khẩu - CTX Complex',
+      html: `
+        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b;">
+          <h2 style="margin-bottom: 8px; color: #1d4ed8;">Khôi phục mật khẩu - CTX Complex</h2>
+          <p>Xin chào <strong>${user.fullName}</strong>,</p>
+          <p>Mã xác nhận đặt lại mật khẩu của bạn là:</p>
+          <div style="margin: 14px 0; padding: 12px 18px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; display: inline-block; font-size: 24px; font-weight: bold; letter-spacing: 6px; color: #1e40af;">
+            ${otp}
+          </div>
+          <p>Mã này có hiệu lực trong vòng <strong>10 phút</strong>. Nếu không phải bạn yêu cầu, vui lòng bỏ qua email này.</p>
+        </div>
+      `,
+    });
+
+    return res.json({
+      success: true,
+      message: `Đã gửi mã xác nhận 6 số tới ${normalizedEmail}`,
+    });
+  } catch (error) {
+    console.error('Lỗi gửi mã quên mật khẩu:', error);
+    return res.status(500).json({ success: false, message: 'Không thể gửi email xác nhận, vui lòng kiểm tra cấu hình SMTP' });
+  }
+});
+
+// Xác thực mã OTP và đổi mật khẩu mới
+router.post('/reset-password', async (req, res) => {
+  try {
+    const normalizedEmail = String(req.body?.email || '').trim().toLowerCase();
+    const otp = String(req.body?.otp || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+
+    if (!normalizedEmail || !otp || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng nhập đầy đủ Gmail, mã xác nhận và mật khẩu mới',
+      });
+    }
+
+    if (newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Mật khẩu mới phải có ít nhất 6 ký tự',
+      });
+    }
+
+    const record = otpStore.get(normalizedEmail);
+    if (!record || record.code !== otp) {
+      return res.status(400).json({ success: false, message: 'Mã xác nhận không chính xác' });
+    }
+
+    if (Date.now() > record.expiresAt) {
+      otpStore.delete(normalizedEmail);
+      return res.status(400).json({
+        success: false,
+        message: 'Mã xác nhận đã hết hạn, vui lòng bấm gửi lại mã mới',
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await prisma.user.update({
+      where: { email: normalizedEmail },
+      data: { passwordHash },
+    });
+
+    otpStore.delete(normalizedEmail);
+
+    return res.json({
+      success: true,
+      message: 'Đổi mật khẩu thành công! Bạn có thể đăng nhập ngay bây giờ.',
+    });
+  } catch (error) {
+    console.error('Lỗi đặt lại mật khẩu:', error);
+    return res.status(500).json({ success: false, message: 'Lỗi máy chủ khi đặt lại mật khẩu' });
   }
 });
 

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import api from './services/api';
 import {
   Building, AlertTriangle, CheckCircle, LayoutDashboard,
-  Home, Users, Receipt, Wrench, LogOut, X, Megaphone, KeyRound, ShieldCheck
+  Home, Users, Receipt, Wrench, LogOut, X, Megaphone, KeyRound, ShieldCheck, Search
 } from 'lucide-react';
 
 import LoginPage from './pages/LoginPage';
@@ -28,9 +28,9 @@ type TabType =
 // Mã ngân hàng phổ biến: MB, VCB, TCB, BIDV, ICB (VietinBank), ACB, TPB, VPB
 // =========================================================================
 const BANK_CONFIG = {
-  bankId: 'MB',                   
-  accountNo: '0946892616',        
-  accountName: 'NGUYEN HONG KIEN',    
+  bankId: 'MB',
+  accountNo: '0946892616',
+  accountName: 'NGUYEN HONG KIEN',
 };
 
 export default function App() {
@@ -47,7 +47,8 @@ export default function App() {
   const [categories, setCategories] = useState<any[]>([]);
   const [announcements, setAnnouncements] = useState<any[]>([]);
 
-  // Modal VietQR, Xem ảnh phóng to, Đổi mật khẩu & Thông báo nổi (Toast)
+  // Modal Tra cứu thông tin cư dân, VietQR, Xem ảnh phóng to, Đổi mật khẩu & Toast
+  const [isLookupModalOpen, setIsLookupModalOpen] = useState(false);
   const [qrInvoice, setQrInvoice] = useState<any>(null);
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -287,14 +288,30 @@ export default function App() {
             <main className="p-6 max-w-7xl w-full mx-auto space-y-6">
               {!isManagement && <AnnouncementBanner announcements={announcements} />}
 
+              {/* NÚT TRA CỨU THÔNG TIN CÁ NHÂN & CĂN HỘ CHO CƯ DÂN */}
+              {isResident && (
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-5 py-3.5 rounded-xl border border-slate-200 shadow-sm">
+                  <div className="text-xs text-slate-500">
+                    Cần xem nhanh thông tin cá nhân hoặc căn hộ thuộc quyền truy cập?
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsLookupModalOpen(true)}
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm transition"
+                  >
+                    <Search className="w-3.5 h-3.5" /> Tra cứu thông tin cá nhân & Căn hộ
+                  </button>
+                </div>
+              )}
+
               {isManagement && activeTab === 'DASHBOARD' && (
                 <DashboardPage
-                 stats={stats}
-                 complaints={complaints}
-                 invoices={invoices}
-                 onNavigateTab={setActiveTab}
-                 onRefresh={loadAllData}
-                 showToast={showToast}
+                  stats={stats}
+                  complaints={complaints}
+                  invoices={invoices}
+                  onNavigateTab={setActiveTab}
+                  onRefresh={loadAllData}
+                  showToast={showToast}
                 />
               )}
 
@@ -303,7 +320,13 @@ export default function App() {
               )}
 
               {isManagement && activeTab === 'APARTMENTS' && (
-                <ApartmentsPage apartments={apartments} onRefresh={loadAllData} showToast={showToast} />
+                
+                <ApartmentsPage
+                  apartments={apartments}
+                  residents={residents}
+                  onRefresh={loadAllData}
+                  showToast={showToast}
+                />
               )}
 
               {isManagement && activeTab === 'RESIDENTS' && (
@@ -345,6 +368,86 @@ export default function App() {
                 <UsersPage currentUserId={user.id} showToast={showToast} />
               )}
             </main>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL TRA CỨU THÔNG TIN CÁ NHÂN & CĂN HỘ (CƯ DÂN) */}
+      {isLookupModalOpen && user && (
+        <div
+          onClick={() => setIsLookupModalOpen(false)}
+          className="fixed inset-0 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-100 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3 border-b pb-3">
+              <div>
+                <h3 className="font-bold text-base text-slate-800">Tra cứu Thông tin Cư dân</h3>
+                <p className="text-xs text-slate-500">
+                  Thông tin cá nhân và căn hộ thuộc phạm vi được phép truy cập
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsLookupModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+                <p className="font-bold uppercase text-slate-500 text-[11px]">Thông tin cá nhân</p>
+                <p>
+                  <span className="text-slate-500">Họ và tên:</span>{' '}
+                  <strong className="text-slate-800">{user.fullName}</strong>
+                </p>
+                <p>
+                  <span className="text-slate-500">Email:</span>{' '}
+                  <span className="text-slate-700">{user.email}</span>
+                </p>
+                <p>
+                  <span className="text-slate-500">Số điện thoại:</span>{' '}
+                  <span className="text-slate-700">{user.phoneNumber || '—'}</span>
+                </p>
+              </div>
+
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
+                <p className="font-bold uppercase text-slate-500 text-[11px]">Căn hộ thuộc phạm vi truy cập</p>
+                {user.apartments?.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {user.apartments.map((item: any) => (
+                      <div
+                        key={item.id || item.apartmentId}
+                        className="bg-white border border-indigo-100 rounded-lg px-2.5 py-1.5 shadow-sm"
+                      >
+                        <span className="font-bold text-indigo-700">
+                          Căn {item.apartment?.code || item.apartmentId}
+                        </span>
+                        {item.apartment?.areaM2 && (
+                          <span className="text-slate-500 ml-1.5">({item.apartment.areaM2} m²)</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-slate-400 italic">Tài khoản hiện chưa được gắn căn hộ nào.</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t">
+              <button
+                type="button"
+                onClick={() => setIsLookupModalOpen(false)}
+                className="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-800 text-white hover:bg-slate-900 transition"
+              >
+                Đóng
+              </button>
+            </div>
           </div>
         </div>
       )}
